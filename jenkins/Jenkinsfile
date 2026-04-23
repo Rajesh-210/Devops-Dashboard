@@ -1,0 +1,73 @@
+@Library('devops-shared-library') _
+
+pipeline {
+    agent any
+
+    environment {
+        ECR_REGISTRY  = "${AWS_ACCOUNT_ID}.dkr.ecr.ap-south-1.amazonaws.com"
+        BACKEND_IMAGE = "devops-dashboard-backend"
+        FRONTEND_IMAGE= "devops-dashboard-frontend"
+        K8S_NAMESPACE = "devops-dashboard"
+        MANIFEST_REPO = "github.com/Rajesh-210/devops-dashboard-k8s.git"
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps { checkout scm }
+        }
+
+        stage('Build Backend') {
+            steps {
+                buildDocker(
+                    image: env.BACKEND_IMAGE,
+                    dockerfile: 'backend/Dockerfile',
+                    context: 'backend',
+                    tag: env.BUILD_NUMBER
+                )
+            }
+        }
+
+        stage('Build Frontend') {
+            steps {
+                buildDocker(
+                    image: env.FRONTEND_IMAGE,
+                    dockerfile: 'frontend/Dockerfile',
+                    context: 'frontend',
+                    tag: env.BUILD_NUMBER
+                )
+            }
+        }
+
+        stage('Push to ECR') {
+            steps {
+                pushToECR(image: env.BACKEND_IMAGE,  registry: env.ECR_REGISTRY, tag: env.BUILD_NUMBER)
+                pushToECR(image: env.FRONTEND_IMAGE, registry: env.ECR_REGISTRY, tag: env.BUILD_NUMBER)
+            }
+        }
+
+        stage('Deploy via ArgoCD') {
+            steps {
+                deployToK8s(
+                    app: 'devops-dashboard',
+                    namespace: env.K8S_NAMESPACE,
+                    imageTag: env.BUILD_NUMBER,
+                    manifestRepo: env.MANIFEST_REPO
+                )
+            }
+        }
+    }
+
+    post {
+        success {
+            sendSlackNotification status: 'SUCCESS', channel: '#devops-alerts',
+                message: "DevOps Dashboard v${env.BUILD_NUMBER} deployed!"
+            dockerCleanup image: env.BACKEND_IMAGE,  tag: env.BUILD_NUMBER
+            dockerCleanup image: env.FRONTEND_IMAGE, tag: env.BUILD_NUMBER
+        }
+        failure {
+            sendSlackNotification status: 'FAILURE', channel: '#devops-alerts'
+        }
+        always { cleanWs() }
+    }
+}
